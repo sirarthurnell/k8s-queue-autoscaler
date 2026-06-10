@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azurite
+  labels:
+    app: azurite
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: azurite # el Deployment gobierna los Pods con esta etiqueta
+  template:
+    metadata:
+      labels:
+        app: azurite # etiqueta que llevan los Pods que crea
+    spec:
+      containers:
+        - name: azurite
+          image: mcr.microsoft.com/azure-storage/azurite:latest
+          ports:
+            - containerPort: 10001 # cola (queue). Blob=10000, Table=10002
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: azurite # ESTE es el nombre DNS que usará el worker
+spec:
+  selector:
+    app: azurite # el Service enruta hacia los Pods con esta etiqueta
+  ports:
+    - name: queue
+      port: 10001
+      targetPort: 10001

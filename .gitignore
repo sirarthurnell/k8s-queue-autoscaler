@@ -1,0 +1,54 @@
+# Build artifacts
+bin/
+obj/
+out/
+
+# User-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Visual Studio / Rider
+.vs/
+.idea/
+*.rsuser
+
+# VS Code workspace settings (optional per-user)
+.vscode/
+
+# NuGet
+*.nupkg
+*.snupkg
+*.nuspec
+packages/
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Test and coverage artifacts
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage/
+
+# Docker / container local artifacts
+**/.docker/
+
+# Azure/Azurite local data and secrets
+azurite/
+*.env
+.env
+.env.*
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*~

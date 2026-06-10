@@ -12,9 +12,9 @@ var queueClient = new QueueClient(connectionString, queueName, options);
 await queueClient.CreateIfNotExistsAsync();
 
 // Envío 5 mensajes de prueba, como si fueran trabajos de facturación.
-for (int i = 1; i <= 5; i++)
+for (int i = 1; i <= 30; i++)
 {
-    string body = $"Factura #{i:000} lista para procesar";
+    string body = $"Factura {Guid.NewGuid():N} (#{i:000})";
     await queueClient.SendMessageAsync(body);
     Console.WriteLine($"[producer] Enviado: {body}");
 }

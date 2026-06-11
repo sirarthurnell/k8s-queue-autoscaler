@@ -40,9 +40,19 @@ public class QueueDepthMonitor
         var properties = await queueClient.GetPropertiesAsync();
         int depth = properties.Value.ApproximateMessagesCount;
 
-        int messagesPerReplica = int.Parse(Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA")!);
-        int maxQueueDepth = int.Parse(Environment.GetEnvironmentVariable("MAX_QUEUE_DEPTH")!);
-        int requiredReplicas = (int)Math.Ceiling((double)depth / messagesPerReplica);
+        int.TryParse(Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA"), out int messagesPerReplica);
+        if (messagesPerReplica == 0) messagesPerReplica = 10;
+        
+        int.TryParse(Environment.GetEnvironmentVariable("MAX_QUEUE_DEPTH"), out int maxQueueDepth);
+        if (maxQueueDepth == 0) maxQueueDepth = 100;
+        
+        int.TryParse(Environment.GetEnvironmentVariable("MIN_REPLICAS"), out int minReplicas);
+        if (minReplicas == 0) minReplicas = 1;
+        
+        int.TryParse(Environment.GetEnvironmentVariable("MAX_REPLICAS"), out int maxReplicas);
+        if (maxReplicas == 0) maxReplicas = 10;
+        
+        int requiredReplicas = Math.Clamp((int)Math.Ceiling((double)depth / messagesPerReplica), minReplicas, maxReplicas);
 
         if (depth > maxQueueDepth)
         {

@@ -40,8 +40,21 @@ public class QueueDepthMonitor
         var properties = await queueClient.GetPropertiesAsync();
         int depth = properties.Value.ApproximateMessagesCount;
 
-        _logger.LogInformation(
-            "[monitor] Profundidad de la cola '{Queue}': {Depth} mensajes",
-            queueName, depth);
+        int messagesPerReplica = int.Parse(Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA")!);
+        int maxQueueDepth = int.Parse(Environment.GetEnvironmentVariable("MAX_QUEUE_DEPTH")!);
+        int requiredReplicas = (int)Math.Ceiling((double)depth / messagesPerReplica);
+
+        if (depth > maxQueueDepth)
+        {
+            _logger.LogWarning(
+                "[monitor] ¡Alerta! Profundidad de la cola '{Queue}' ha superado el umbral de {MaxDepth} mensajes: {Depth} mensajes, replicas necesarias: {Replicas}",
+                queueName, maxQueueDepth, depth, requiredReplicas);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "[monitor] Profundidad de la cola '{Queue}': {Depth} mensajes, replicas necesarias: {Replicas}",
+                queueName, depth, requiredReplicas);
+        }
     }
 }

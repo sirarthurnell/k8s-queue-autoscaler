@@ -12,14 +12,14 @@ public class QueueDepthMonitor
 
     public QueueDepthMonitor(ILoggerFactory loggerFactory)
     {
-        // El logger se inyecta por el contenedor de DI del isolated worker.
+        // Use function-host DI logger.
         _logger = loggerFactory.CreateLogger<QueueDepthMonitor>();
     }
 
     [Function("QueueDepthMonitor")]
     public async Task Run([TimerTrigger("*/10 * * * * *")] TimerInfo timer)
     {
-        // ---------- MEDIR (sensor del Día 3) ----------
+        // Measure queue depth.
         string connectionString =
             Environment.GetEnvironmentVariable("AZURITE_CONNECTION")!;
 
@@ -32,7 +32,7 @@ public class QueueDepthMonitor
         var properties = await queueClient.GetPropertiesAsync();
         int depth = properties.Value.ApproximateMessagesCount;
 
-        // ---------- DECIDIR (tu lógica, intacta) ----------
+        // Compute desired replica count from depth and limits.
         int messagesPerReplica = Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA").ToIntOrDefault(5);
         int maxQueueDepth = Environment.GetEnvironmentVariable("MAX_QUEUE_DEPTH").ToIntOrDefault(100);
         int minReplicas = Environment.GetEnvironmentVariable("MIN_REPLICAS").ToIntOrDefault(1);
@@ -53,21 +53,19 @@ public class QueueDepthMonitor
                 queueName, depth, requiredReplicas);
         }
 
-        // ---------- ACTUAR (lo nuevo de hoy) ----------
+            // Reconcile Deployment replicas.
         string deploymentName = Environment.GetEnvironmentVariable("WORKER_DEPLOYMENT") ?? "queue-worker";
         string ns = Environment.GetEnvironmentVariable("WORKER_NAMESPACE") ?? "default";
 
-        // Cliente leyendo el kubeconfig (mismas credenciales que tu kubectl).
-        // Es la topología "actuador fuera del clúster": igual que tu autoscaler real.
+            // Use local kubeconfig credentials (same context as kubectl).
         var config = KubernetesClientConfiguration.BuildConfigFromConfigFile();
         var k8sClient = new Kubernetes(config);
 
-        // Leo el estado REAL: ¿cuántas réplicas tiene ahora el Deployment?
-        // Voy al subrecurso "scale", lo mismo que toca "kubectl scale".
+            // Read current replicas from the scale subresource.
         var scale = await k8sClient.AppsV1.ReadNamespacedDeploymentScaleAsync(deploymentName, ns);
         int currentReplicas = scale.Spec.Replicas ?? 0;
 
-        // RECONCILIAR: solo actúo si real != deseado (estado deseado vs. real).
+            // No-op when current and desired state already match.
         if (currentReplicas == requiredReplicas)
         {
             _logger.LogInformation(
@@ -76,7 +74,7 @@ public class QueueDepthMonitor
             return;
         }
 
-        // Parcheo /spec/replicas en el subrecurso scale (JSON Patch).
+        // Patch the target replica count on the scale subresource.
         var patch = new V1Patch(
             $"[{{\"op\":\"replace\",\"path\":\"/spec/replicas\",\"value\":{requiredReplicas}}}]",
             V1Patch.PatchType.JsonPatch);

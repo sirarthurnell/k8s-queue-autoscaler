@@ -9,6 +9,7 @@ namespace QueueMonitor;
 public class QueueDepthMonitor
 {
     private readonly ILogger _logger;
+    private readonly TickHistory _tickHistory = new();
 
     public QueueDepthMonitor(ILoggerFactory loggerFactory)
     {
@@ -53,24 +54,32 @@ public class QueueDepthMonitor
                 queueName, depth, requiredReplicas);
         }
 
-            // Reconcile Deployment replicas.
+        // Reconcile Deployment replicas.
         string deploymentName = Environment.GetEnvironmentVariable("WORKER_DEPLOYMENT") ?? "queue-worker";
         string ns = Environment.GetEnvironmentVariable("WORKER_NAMESPACE") ?? "default";
 
-            // Use local kubeconfig credentials (same context as kubectl).
+        // Use local kubeconfig credentials (same context as kubectl).
         var config = KubernetesClientConfiguration.BuildConfigFromConfigFile();
         var k8sClient = new Kubernetes(config);
 
-            // Read current replicas from the scale subresource.
+        // Read current replicas from the scale subresource.
         var scale = await k8sClient.AppsV1.ReadNamespacedDeploymentScaleAsync(deploymentName, ns);
         int currentReplicas = scale.Spec.Replicas ?? 0;
 
-            // No-op when current and desired state already match.
+        // No-op when current and desired state already match.
         if (currentReplicas == requiredReplicas)
         {
             _logger.LogInformation(
                 "[autoscaler] réplicas={Current} ya coincide con deseadas={Desired} → sin cambios",
                 currentReplicas, requiredReplicas);
+            return;
+        }
+
+        if (!_tickHistory.MustRescale(currentReplicas, requiredReplicas))
+        {
+            _logger.LogInformation(
+                "[autoscaler] requerido={Desired} réplicas, pero esperando confirmación de tendencia antes de escalar (actual={Current})",
+                requiredReplicas, currentReplicas);
             return;
         }
 
@@ -84,5 +93,60 @@ public class QueueDepthMonitor
         _logger.LogWarning(
             "[autoscaler] ESCALANDO {Current} → {Desired} réplicas (profundidad={Depth})",
             currentReplicas, requiredReplicas, depth);
+    }
+}
+
+
+public class TickHistory
+{
+    private readonly int _scaleDownConfirmationTicks;
+    private int? _lastDesiredReplicas;
+    private int _sameScaleDownSuggestionCount;
+
+    public TickHistory(int scaleDownConfirmationTicks = 5)
+    {
+        _scaleDownConfirmationTicks = scaleDownConfirmationTicks;
+    }
+
+    public bool MustRescale(int currentReplicas, int desiredReplicas)
+    {
+        // Scale up immediately.
+        if (desiredReplicas > currentReplicas)
+        {
+            Reset(desiredReplicas);
+            return true;
+        }
+
+        // No change needed.
+        if (desiredReplicas == currentReplicas)
+        {
+            Reset(desiredReplicas);
+            return false;
+        }
+
+        // Scale down only after N consecutive equal recommendations.
+        if (_lastDesiredReplicas == desiredReplicas)
+        {
+            _sameScaleDownSuggestionCount++;
+        }
+        else
+        {
+            _lastDesiredReplicas = desiredReplicas;
+            _sameScaleDownSuggestionCount = 1;
+        }
+
+        return _sameScaleDownSuggestionCount >= _scaleDownConfirmationTicks;
+    }
+
+    private void Reset(int desiredReplicas)
+    {
+        _lastDesiredReplicas = desiredReplicas;
+        _sameScaleDownSuggestionCount = 0;
+    }
+
+    public void Clear()
+    {
+        _lastDesiredReplicas = null;
+        _sameScaleDownSuggestionCount = 0;
     }
 }

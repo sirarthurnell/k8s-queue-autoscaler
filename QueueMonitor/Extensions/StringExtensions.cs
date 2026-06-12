@@ -1,3 +1,5 @@
+namespace QueueMonitor;
+
 public static class StringExtensions
 {
     public static int ToIntOrDefault(this string? str, int defaultValue = 0)

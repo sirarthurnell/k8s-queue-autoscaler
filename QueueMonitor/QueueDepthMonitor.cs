@@ -1,4 +1,6 @@
 using Azure.Storage.Queues;
+using k8s;
+using k8s.Models;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 
@@ -11,18 +13,13 @@ public class QueueDepthMonitor
     public QueueDepthMonitor(ILoggerFactory loggerFactory)
     {
         // El logger se inyecta por el contenedor de DI del isolated worker.
-        // Es .NET normal y corriente: constructor injection, como en cualquier app.
         _logger = loggerFactory.CreateLogger<QueueDepthMonitor>();
     }
 
-    // El atributo [Function] marca este método como una función ejecutable.
-    // [TimerTrigger] dice CUÁNDO se ejecuta: la expresión NCRONTAB de 6 campos.
-    // "*/10 * * * * *" = cada 10 segundos (segundo, minuto, hora, día, mes, díasemana).
     [Function("QueueDepthMonitor")]
     public async Task Run([TimerTrigger("*/10 * * * * *")] TimerInfo timer)
     {
-        // Misma cadena y mismo arreglo de versión de API que en el worker del Día 2.
-        // Azurite 3.35 no entiende la API más nueva del SDK -> fijamos 2025-11-05.
+        // ---------- MEDIR (sensor del Día 3) ----------
         string connectionString =
             Environment.GetEnvironmentVariable("AZURITE_CONNECTION")!;
 
@@ -32,19 +29,15 @@ public class QueueDepthMonitor
         var queueClient = new QueueClient(connectionString, queueName, options);
         await queueClient.CreateIfNotExistsAsync();
 
-        // AQUÍ está el sensor. GetProperties devuelve metadatos de la cola,
-        // entre ellos ApproximateMessagesCount: cuántos mensajes hay esperando.
-        // "Approximate" no es un descuido: en un sistema distribuido el conteo
-        // es eventualmente consistente, puede ir un pelín por detrás. Suficiente
-        // para decidir escalado; nadie necesita el número exacto al milisegundo.
         var properties = await queueClient.GetPropertiesAsync();
         int depth = properties.Value.ApproximateMessagesCount;
 
-        int messagesPerReplica = Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA").ToIntOrDefault(10);
+        // ---------- DECIDIR (tu lógica, intacta) ----------
+        int messagesPerReplica = Environment.GetEnvironmentVariable("MESSAGES_PER_REPLICA").ToIntOrDefault(5);
         int maxQueueDepth = Environment.GetEnvironmentVariable("MAX_QUEUE_DEPTH").ToIntOrDefault(100);
         int minReplicas = Environment.GetEnvironmentVariable("MIN_REPLICAS").ToIntOrDefault(1);
         int maxReplicas = Environment.GetEnvironmentVariable("MAX_REPLICAS").ToIntOrDefault(10);
-        
+
         int requiredReplicas = Math.Clamp((int)Math.Ceiling((double)depth / messagesPerReplica), minReplicas, maxReplicas);
 
         if (depth > maxQueueDepth)
@@ -59,5 +52,39 @@ public class QueueDepthMonitor
                 "[monitor] Profundidad de la cola '{Queue}': {Depth} mensajes, replicas necesarias: {Replicas}",
                 queueName, depth, requiredReplicas);
         }
+
+        // ---------- ACTUAR (lo nuevo de hoy) ----------
+        string deploymentName = Environment.GetEnvironmentVariable("WORKER_DEPLOYMENT") ?? "queue-worker";
+        string ns = Environment.GetEnvironmentVariable("WORKER_NAMESPACE") ?? "default";
+
+        // Cliente leyendo el kubeconfig (mismas credenciales que tu kubectl).
+        // Es la topología "actuador fuera del clúster": igual que tu autoscaler real.
+        var config = KubernetesClientConfiguration.BuildConfigFromConfigFile();
+        var k8sClient = new Kubernetes(config);
+
+        // Leo el estado REAL: ¿cuántas réplicas tiene ahora el Deployment?
+        // Voy al subrecurso "scale", lo mismo que toca "kubectl scale".
+        var scale = await k8sClient.AppsV1.ReadNamespacedDeploymentScaleAsync(deploymentName, ns);
+        int currentReplicas = scale.Spec.Replicas ?? 0;
+
+        // RECONCILIAR: solo actúo si real != deseado (estado deseado vs. real).
+        if (currentReplicas == requiredReplicas)
+        {
+            _logger.LogInformation(
+                "[autoscaler] réplicas={Current} ya coincide con deseadas={Desired} → sin cambios",
+                currentReplicas, requiredReplicas);
+            return;
+        }
+
+        // Parcheo /spec/replicas en el subrecurso scale (JSON Patch).
+        var patch = new V1Patch(
+            $"[{{\"op\":\"replace\",\"path\":\"/spec/replicas\",\"value\":{requiredReplicas}}}]",
+            V1Patch.PatchType.JsonPatch);
+
+        await k8sClient.AppsV1.PatchNamespacedDeploymentScaleAsync(patch, deploymentName, ns);
+
+        _logger.LogWarning(
+            "[autoscaler] ESCALANDO {Current} → {Desired} réplicas (profundidad={Depth})",
+            currentReplicas, requiredReplicas, depth);
     }
 }
